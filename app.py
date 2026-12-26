@@ -1,3 +1,4 @@
+import re
 import pandas as pd
 import streamlit as st
 
@@ -8,42 +9,148 @@ from logic import affordability, loan_cost, payoff
 st.set_page_config(page_title="LoanLens AI", page_icon="🔍", layout="wide")
 
 
+def mask_pan(pan: str) -> str:
+    """Keep only the last 5 characters visible for privacy."""
+    pan = pan.strip().upper()
+    return f"XXXXX{pan[-5:]}" if len(pan) == 10 else ""
+
+
+def validate_onboarding(
+    full_name: str,
+    username: str,
+    email: str,
+    mobile: str,
+    pan: str,
+    city: str,
+    password: str,
+    confirm_password: str,
+    consent: bool,
+) -> str | None:
+    """Return the first validation error found, or None if everything is valid."""
+    if len(full_name.strip()) < 2:
+        return "Enter your full name."
+    if len(username.strip()) < 3:
+        return "Username must be at least 3 characters."
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email.strip()):
+        return "Enter a valid email address."
+    if not re.fullmatch(r"[6-9]\d{9}", mobile.strip()):
+        return "Enter a valid 10-digit Indian mobile number."
+    if not re.fullmatch(r"[A-Z]{5}[0-9]{4}[A-Z]", pan.strip().upper()):
+        return "Enter a valid PAN number (format: ABCDE1234F)."
+    if len(city.strip()) < 2:
+        return "Enter your city."
+    if len(password) < 8:
+        return "Password must be at least 8 characters."
+    if password != confirm_password:
+        return "Passwords do not match."
+    if not consent:
+        return "Please accept the consent checkbox to continue."
+    return None
+
+
 def login_screen():
-    _, middle, _ = st.columns([1, 1.2, 1])
+    _, middle, _ = st.columns([1, 1.5, 1])
     with middle:
         st.title("LoanLens AI")
-        st.write("Know what a loan really costs before you sign.")
-        login, create = st.tabs(["Log in", "Create account"])
-        with login, st.form("login"):
-            name = st.text_input("Username")
+        st.write("Transparent borrowing costs, fee-trap detection & smart debt payoff.")
+        login_tab, onboard_tab = st.tabs(["Log in", "Create account"])
+
+        with login_tab, st.form("login"):
+            username = st.text_input("Username")
             password = st.text_input("Password", type="password")
             if st.form_submit_button("Log in", type="primary", width="stretch"):
-                if check_login(name, password):
-                    st.session_state.user = name.strip().lower()
+                if check_login(username, password):
+                    st.session_state.user = username.strip().lower()
+                    st.session_state.profile = {
+                        "full_name": username.strip(),
+                        "employment": "Salaried",
+                        "city": "Not set",
+                        "pan_masked": "Verified",
+                        "consent": True,
+                    }
                     st.rerun()
                 st.error("Wrong username or password.")
-        with create, st.form("signup"):
-            name = st.text_input("Choose a username")
-            password = st.text_input("Choose a password", type="password")
-            if st.form_submit_button("Create account", width="stretch"):
-                error = sign_up(name, password)
+
+        with onboard_tab, st.form("onboarding"):
+            col1, col2 = st.columns(2)
+            full_name = col1.text_input("Full name *", placeholder="Aarav Shah")
+            username = col2.text_input("Username *", placeholder="aarav123")
+            email = col1.text_input("Email ID *", placeholder="aarav@example.com")
+            mobile = col2.text_input("Mobile number *", placeholder="9876543210", max_chars=10)
+            pan = col1.text_input("PAN number *", placeholder="ABCDE1234F", max_chars=10)
+            city = col2.text_input("City *", placeholder="Ahmedabad")
+            employment = st.selectbox(
+                "Employment type *",
+                ["Salaried", "Self-employed", "Student / First-time earner", "Freelancer / Gig worker"],
+            )
+            p1, p2 = st.columns(2)
+            password = p1.text_input("Password * (min 8 chars)", type="password")
+            confirm_password = p2.text_input("Confirm password *", type="password")
+            consent = st.checkbox(
+                "I consent to LoanLens AI processing my entered details for this session "
+                "to calculate loan costs and repayment insights. No spam calls or lender sharing."
+            )
+
+            if st.form_submit_button("Create account & continue", type="primary", width="stretch"):
+                error = validate_onboarding(
+                    full_name, username, email, mobile, pan, city, password, confirm_password, consent
+                )
                 if error:
                     st.error(error)
                 else:
-                    st.success("Account created. Now log in.")
+                    auth_error = sign_up(username, password)
+                    if auth_error:
+                        st.error(auth_error)
+                    else:
+                        st.session_state.user = username.strip().lower()
+                        st.session_state.profile = {
+                            "full_name": full_name.strip(),
+                            "email": email.strip(),
+                            "mobile_masked": f"XXXXXX{mobile.strip()[-4:]}",
+                            "pan_masked": mask_pan(pan),
+                            "city": city.strip(),
+                            "employment": employment,
+                            "consent": consent,
+                        }
+                        st.rerun()
+
+        st.divider()
+        if st.button("Continue with Demo Profile (Guest)", width="stretch"):
+            st.session_state.user = "guest"
+            st.session_state.profile = {
+                "full_name": "Demo User",
+                "mobile_masked": "XXXXXX3210",
+                "pan_masked": "XXXXX1234F",
+                "city": "Gandhinagar",
+                "employment": "Salaried",
+                "consent": True,
+            }
+            st.rerun()
 
 
 if "user" not in st.session_state:
     login_screen()
     st.stop()
 
+profile = st.session_state.get("profile", {})
+
 with st.sidebar:
     st.header("LoanLens AI")
-    st.write(f"Signed in as **{st.session_state.user}**")
+    st.write(f"Signed in as **{profile.get('full_name', st.session_state.user)}**")
+    st.caption(
+        f"Employment: {profile.get('employment', '—')}  \n"
+        f"City: {profile.get('city', '—')}  \n"
+        f"PAN: `{profile.get('pan_masked', '—')}`"
+    )
     if st.button("Log out"):
         st.session_state.clear()
         st.rerun()
-    st.caption("Use sample documents only.")
+    st.divider()
+    st.caption(
+        "**Disclosure:** Calculations and AI insights are for informational purposes only "
+        "and do not constitute regulated lending or credit-bureau advice. Always verify against "
+        "the lender's official KFS and MITC."
+    )
 
 st.title("See what borrowing really costs")
 offers = st.session_state.setdefault("offers", {})
