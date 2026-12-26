@@ -1,4 +1,6 @@
-streamlit
+streamlit>=1.50
 pydantic
 google-genai
 python-dotenv
+pandas
+numpy-financial
